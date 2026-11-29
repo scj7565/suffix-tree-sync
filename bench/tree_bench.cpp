@@ -28,6 +28,7 @@
 //   PASS  : 모든 스텝 끝에서 트리 내용 요약값이 serial 과 같고, 추측도 100% 같고, 구조 검사 통과
 //   PASS* : 트리 내용은 같지만 추측이 일부 다름 → 같은 count 형제의 순서 차이(정상일 수 있음).
 //           mixed 는 실행마다 추측 순서가 달라지므로 트리 내용만 본다
+//           추측이 달라지면 다음에 붙일 토큰 수도 달라지므로, mixed 검사에서는 토큰 수를 정답 실행과 같게 맞춘다
 //   FAIL  : 트리 내용이 다르거나(갱신 누락·중복 = 경쟁 버그) 구조 검사 실패 → 종료 코드 2
 #include <algorithm>
 #include <atomic>
@@ -130,6 +131,7 @@ struct Result {
     std::vector<uint64_t> step_hash;
     std::vector<uint64_t> tree_digest;               // --check: 스텝마다 트리 내용 요약값
     std::map<std::pair<int, int>, uint64_t> rs_hash;
+    std::map<std::pair<int, int>, int> new_tokens;   // --check: (요청, 스텝)마다 다음에 붙인 토큰 수
     std::string integrity = "-", note, verdict = "-";
     double spec_pct = -1;                            // --check: 같은 sched serial 과 추측 일치율
     Prof prof;
@@ -196,7 +198,8 @@ struct Sim {
         drafts[i] = d1.score >= d2.score ? std::move(d1) : std::move(d2);
     }
     // 검증 = GPU 역할. 정답(teacher forcing)과 비교해 수락 길이를 정하고 다음 pending 을 만든다
-    void verify(const std::vector<int>& lv, int step, Result& r) {
+    // follow 가 있으면 다음에 붙일 토큰 수는 그 실행을 따른다 (수락 길이 통계는 이번 초안 기준)
+    void verify(const std::vector<int>& lv, int step, Result& r, const Result* follow) {
         uint64_t sh = 1469598103934665603ULL;
         for (int i : lv) {
             const auto& d = drafts[i].token_ids;
@@ -208,6 +211,8 @@ struct Sim {
             r.rs_hash[{i, step}] = dh;
             r.accepted += a; r.drafted += d.size(); r.req_steps++;
             int n_new = std::min(a + 1, (int)seq[i].size() - pos[i]);
+            if (follow) n_new = follow->new_tokens.at({i, step});
+            if (c.check) r.new_tokens[{i, step}] = n_new;
             pending[i].assign(seq[i].begin() + pos[i], seq[i].begin() + pos[i] + n_new);
             pos[i] += n_new;
         }
@@ -235,7 +240,7 @@ struct Sim {
 };
 
 static Result run(const Cfg& c, const std::vector<Rec>& data, const std::string& mode,
-                  const std::string& sched, int threads) {
+                  const std::string& sched, int threads, const Result* follow = nullptr) {
     Result r;
     auto& reg = tree_registry();
     Sim s(c, data, reg.at(mode).make);
@@ -298,7 +303,7 @@ static Result run(const Cfg& c, const std::vector<Rec>& data, const std::string&
         }
         timed(r.ph_end, [&] { s.global->end_step(); });
         if (c.check) r.tree_digest.push_back(s.global->digest());   // 시간 측정 밖
-        s.verify(lv, step, r);
+        s.verify(lv, step, r, follow);
     }
     r.wall = now_s() - w0;
     for (auto& x : g_ctr) {
@@ -470,7 +475,8 @@ int main(int argc, char** argv) {
         std::vector<Result> v;
         for (int k = 0; k < rep; k++) {
             Cfg ck = c; ck.profile = c.profile && k == 0; ck.check = c.check && k == 0;
-            v.push_back(run(ck, data, m, sc, th));
+            const Result* follow = ck.check && sc == "mixed" ? &check_ref.at(sc) : nullptr;
+            v.push_back(run(ck, data, m, sc, th, follow));
             if (v.back().skipped) break;
         }
         bool det = true;
