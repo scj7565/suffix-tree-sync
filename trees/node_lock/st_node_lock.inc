@@ -388,6 +388,7 @@ void SuffixTree::_append_one(Node*& active_node, int seq_id, int token,
     bool want_parent = (policy == Policy::PN);
     const bool want_child = (policy == Policy::NC);
     Node* delete_now = nullptr;
+    Node* locked_new_node = nullptr;   // 3b 에서 새로 만든 중간 노드 (초기화가 끝날 때까지 잠금)
     for (;;) {
         Node* node = active_node;
         Node* P = nullptr;   // 잡은 부모
@@ -569,6 +570,9 @@ void SuffixTree::_append_one(Node*& active_node, int seq_id, int token,
                     seq_id,
                     seq_len - 1);
                 new_node->parent = node;
+                // child->parent 로 공개되기 전에 잠가 둔다
+                nl_acquire(new_node->lk);
+                locked_new_node = new_node;
 
                 // Replace the child with the new node in the siblings list.
                 // Must be done before changing any of the child's pointers.
@@ -605,6 +609,7 @@ void SuffixTree::_append_one(Node*& active_node, int seq_id, int token,
             }
         }
 
+        if (locked_new_node) locked_new_node->lk.unlock();
         if (C) C->lk.unlock();
         node->lk.unlock();
         if (P) P->lk.unlock();
