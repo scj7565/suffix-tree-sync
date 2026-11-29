@@ -8,14 +8,14 @@ rem           삭제 수는 baseline.bat 과 같은 0·1·2 (실제 vLLM 은 스
 rem           삭제 8 은 "삭제가 많을 때" 부하 시험으로 따로 잰다 (본 측정과 섞지 않음)
 rem 결과 (results\, P = all 또는 quick)
 rem   P_info.txt              시작·끝 시각, git 커밋, 설정, 등록된 방식
-rem   P_check.txt             1) 정확성 검사 (--quick, 모든 방식: 기본 / 삭제 2 / 12스레드, check_merge.bat 과 같음)
+rem   P_check.txt             1) 정확성 검사 (--quick, 측정하는 방식: 기본 / 삭제 2 / 12스레드)
 rem   P_scale.csv / .txt      2) 본 측정: 스레드 수별 속도 (phase, 데이터 2개 x 삭제 0·1·2)
 rem   P_stress.csv / .txt     3) 부하 시험: 삭제 8 (phase, 스레드 1·4·8·12)
 rem   P_mixed.csv / .txt      4) 읽기·쓰기가 섞일 때 (mixed, 삭제 0. read_with_update 가 없는 방식은 측정 틀이 건너뜀)
 rem   P_batch.csv / .txt      5) 배치 크기 영향 (code, phase, 삭제 0, b=64·256·512, 스레드 1·4·8. 본 측정과 섞지 않음)
 rem 그래프: python scripts\plot.py   (all_*.csv 를 읽어 results\plots\ 에 저장)
-rem 방식: 기본은 등록된 전부(--mode=all) 라서 새 방식을 합쳐도 이 파일은 고치지 않는다.
-rem       일부만 재려면 먼저  set RUN_MODES=serial,global_lock,lazy
+rem 방식: 기본은 비교 대상 6개 (node_lock 의 락 종류·규칙 변형은 run_node_lock.bat 에서 따로 비교)
+rem       다른 방식을 재려면 먼저  set RUN_MODES=serial,global_lock,lazy  (전부는 set RUN_MODES=all)
 rem 같은 P 로 다시 돌리면 이전 결과는 .bak 으로 옮긴다 (CSV 는 이어 쓰기라 섞이지 않게).
 setlocal enabledelayedexpansion
 cd /d "%~dp0.."
@@ -54,7 +54,7 @@ if /i "%~1"=="quick" (
   set BATCHES=16 32
   set BATCH_THREADS=1,4
 )
-set MODES=all
+set MODES=serial,global_lock,subtree_lock,node_lock,optimistic,lazy
 if defined RUN_MODES set MODES=%RUN_MODES%
 
 rem 이전 결과 보관
