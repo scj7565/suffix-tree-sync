@@ -1,6 +1,6 @@
 """Make plots and a summary table from run_all.bat results (CSV). Owner: lazy.
 
-  python scripts/plot.py                              # results/all_scale.csv, all_stress.csv, all_mixed.csv
+  python scripts/plot.py                              # results/all_{scale,stress,mixed,batch}.csv
   python scripts/plot.py results/quick_scale.csv      # give CSV files directly (one or more)
   python scripts/plot.py --out results/plots --at 8   # output folder, thread count for plots 3 and 5
 
@@ -13,10 +13,12 @@ Output (--out folder)
   4_lockwait.png     threads -> share of time spent waiting for locks
   5_evict.png        evictions per step -> step time at --at threads (stress-test levels marked "stress")
   6_mixed.png        threads -> step time for the mixed schedule (when a mixed CSV is given)
+  7_batch.png        batch size -> step time (columns = threads; when a batch CSV is given)
   summary.md         per mode: 1-thread time, best time and its thread count, speedup over serial 1 thread
 
 Rows from a file whose name contains "stress" (run_all.bat stage 3: many evictions per step) are a stress
 test. They are kept out of plots 1-4 and only appear in plot 5 and the summary, labeled as stress.
+Rows from a file whose name contains "batch" (run_all.bat stage 5: batch size sweep) only appear in plot 7.
 
 If the same condition (dataset, mode, schedule, threads, settings) appears more than once, the last row wins
 (a re-measurement). Each mode keeps a fixed color in every plot (serial, global_lock, subtree_lock, node_lock,
@@ -55,6 +57,7 @@ L = {
     "t1": "Step time vs threads (phase)", "t2": "Speedup (serial 1 thread = 1)",
     "t3": "Time per phase at {t} threads", "t4": "Lock wait", "t5": "Step time vs evictions at {t} threads",
     "t6": "Reads and writes mixed (mixed)", "evict_n": "evict {e}",
+    "t7": "Step time vs batch size (phase)", "batch": "batch size (b)", "threads_n": "{t} threads",
     "note3": "Modes with caps par_remove=true run removals inside the global update phase, "
              "so their removal time is counted in 'global tree update'.",
 }
@@ -98,12 +101,15 @@ def load(paths):
             continue
         df = pd.read_csv(p)
         df["stress"] = "stress" in p.name
+        df["batch"] = "batch" in p.name
         frames.append(df)
     if not frames:
         return None
     df = pd.concat(frames, ignore_index=True)
     df["data"] = df["data"].astype(str).str.replace(r"^tokens_", "", regex=True).str.replace(r"\.bin$", "", regex=True)
-    df = df.drop_duplicates(subset=KEY, keep="last")   # a re-measured condition: keep the last value
+    # a re-measured condition: keep the last value. "batch" is part of the key so that the batch sweep
+    # does not replace the main-measurement row that has the same settings.
+    df = df.drop_duplicates(subset=KEY + ["batch"], keep="last")
     return df
 
 
@@ -234,6 +240,38 @@ def evict_figure(df, at, order, styles, out):
     finish(fig, L["t5"].format(t=t), mode_handles(order, styles), order, out)
 
 
+def batch_figure(df, order, styles, out):
+    """rows = dataset, columns = threads, lines = modes, x = batch size."""
+    if df["B"].nunique() < 2:
+        print("skip", out, "(only one batch size)")
+        return
+    datas, threads = sorted(df["data"].unique()), sorted(df["threads"].unique())
+    fig, axes = plt.subplots(len(datas), len(threads), figsize=(3.6 * len(threads), 2.9 * len(datas) + 0.8),
+                             squeeze=False)
+    for r, d in enumerate(datas):
+        for c, t in enumerate(threads):
+            ax = axes[r][c]
+            style_axes(ax)
+            sub = df[(df["data"] == d) & (df["threads"] == t)]
+            for m in order:
+                s = sub[sub["mode"] == m].sort_values("B")
+                if s.empty:
+                    continue
+                col, mk, ls = styles[m]
+                ax.plot(s["B"], s["step_ms"], color=col, marker=mk, linestyle=ls, linewidth=2, markersize=6,
+                        markeredgecolor=SURFACE, markeredgewidth=1)
+            ax.set_xticks(sorted(sub["B"].unique()))
+            ax.set_title(f"{d} · {L['threads_n'].format(t=t)}", fontsize=9, color=TEXT)
+            if r == len(datas) - 1:
+                ax.set_xlabel(L["batch"], fontsize=8, color=TEXT2)
+            if c == 0:
+                ax.set_ylabel(L["step_ms"], fontsize=8, color=TEXT2)
+        top = float(df[df["data"] == d]["step_ms"].max()) * 1.08 or 1.0
+        for c in range(len(threads)):   # one scale per row, so thread counts compare directly
+            axes[r][c].set_ylim(0, top)
+    finish(fig, L["t7"], mode_handles(order, styles), order, out)
+
+
 def speedup(s, sub):
     base = sub[(sub["mode"] == "serial") & (sub["threads"] == 1)]
     if base.empty:
@@ -268,19 +306,21 @@ def summary(df, order, out):
 
 def main():
     ap = argparse.ArgumentParser(description="Plots from run_all.bat results")
-    ap.add_argument("csv", nargs="*", help="CSV files (default: results/all_scale.csv, results/all_mixed.csv)")
+    ap.add_argument("csv", nargs="*", help="CSV files (default: results/all_{scale,stress,mixed,batch}.csv)")
     ap.add_argument("--out", default=str(ROOT / "results" / "plots"), help="output folder")
     ap.add_argument("--at", type=int, default=8,
                     help="thread count for the phase and eviction plots (falls back to the largest one below it)")
     a = ap.parse_args()
     paths = a.csv or [ROOT / "results" / "all_scale.csv", ROOT / "results" / "all_stress.csv",
-                      ROOT / "results" / "all_mixed.csv"]
+                      ROOT / "results" / "all_mixed.csv", ROOT / "results" / "all_batch.csv"]
     df = load(paths)
     if df is None or df.empty:
         sys.exit(f"no CSV to read: {[str(p) for p in paths]}  (run scripts\\run_all.bat first)")
     out = pathlib.Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     order, styles = mode_styles(set(df["mode"]))
+    batch = df[df["batch"] & (df["sched"] == "phase")]
+    df = df[~df["batch"]]                      # the batch sweep is only used in plot 7
 
     ph_all = df[df["sched"] == "phase"]
     ph = ph_all[~ph_all["stress"]]             # main measurement only (stress test kept out of plots 1-4)
@@ -300,6 +340,8 @@ def main():
     mx = df[df["sched"] == "mixed"]
     if not mx.empty:
         grid_figure(mx, "step_ms", L["step_ms"], L["t6"], order, styles, out / "6_mixed.png")
+    if not batch.empty:
+        batch_figure(batch, order, styles, out / "7_batch.png")
 
 
 if __name__ == "__main__":

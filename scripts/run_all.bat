@@ -12,6 +12,7 @@ rem   P_check.txt             1) 정확성 검사 (--quick, 모든 방식: 기�
 rem   P_scale.csv / .txt      2) 본 측정: 스레드 수별 속도 (phase, 데이터 2개 x 삭제 0·1·2)
 rem   P_stress.csv / .txt     3) 부하 시험: 삭제 8 (phase, 스레드 1·4·8·12)
 rem   P_mixed.csv / .txt      4) 읽기·쓰기가 섞일 때 (mixed, 삭제 0. read_with_update 가 없는 방식은 측정 틀이 건너뜀)
+rem   P_batch.csv / .txt      5) 배치 크기 영향 (code, phase, 삭제 0, b=64·256·512, 스레드 1·4·8. 본 측정과 섞지 않음)
 rem 그래프: python scripts\plot.py   (all_*.csv 를 읽어 results\plots\ 에 저장)
 rem 방식: 기본은 등록된 전부(--mode=all) 라서 새 방식을 합쳐도 이 파일은 고치지 않는다.
 rem       일부만 재려면 먼저  set RUN_MODES=serial,global_lock,lazy
@@ -37,6 +38,8 @@ set B=256
 set N=10000
 set STEPS=100
 set REPEAT=3
+set BATCHES=64 256 512
+set BATCH_THREADS=1,4,8
 if /i "%~1"=="quick" (
   set P=quick
   set THREADS=1,4
@@ -48,12 +51,14 @@ if /i "%~1"=="quick" (
   set N=300
   set STEPS=20
   set REPEAT=1
+  set BATCHES=16 32
+  set BATCH_THREADS=1,4
 )
 set MODES=all
 if defined RUN_MODES set MODES=%RUN_MODES%
 
 rem 이전 결과 보관
-for %%f in (%P%_info.txt %P%_check.txt %P%_scale.csv %P%_scale.txt %P%_stress.csv %P%_stress.txt %P%_mixed.csv %P%_mixed.txt) do (
+for %%f in (%P%_info.txt %P%_check.txt %P%_scale.csv %P%_scale.txt %P%_stress.csv %P%_stress.txt %P%_mixed.csv %P%_mixed.txt %P%_batch.csv %P%_batch.txt) do (
   if exist %R%\%%f move /y %R%\%%f %R%\%%f.bak >nul
 )
 
@@ -61,12 +66,13 @@ set INFO=%R%\%P%_info.txt
 > %INFO% echo run_all %P%   start %date% %time%
 for /f %%v in ('git rev-parse --short HEAD 2^>nul') do >> %INFO% echo git commit %%v
 >> %INFO% echo settings: modes=%MODES% threads=%THREADS% evict=%EVICTS% stress_evict=%STRESS_EVICT% stress_threads=%STRESS_THREADS% mixed_threads=%MIXTH% b=%B% n_cached=%N% steps=%STEPS% repeat=%REPEAT%
+>> %INFO% echo batch settings: data=code evict=0 batches=%BATCHES% batch_threads=%BATCH_THREADS%
 %H% --list >> %INFO%
 type %INFO%
 
 rem ---------------------------------------------------------------- 1) 정확성
 echo.
-echo === 1/4 정확성 검사 (--quick: 기본, 삭제 2, 12스레드)   %time%
+echo === 1/5 정확성 검사 (--quick: 기본, 삭제 2, 12스레드)   %time%
 set CHECK_FAIL=0
 for %%D in (code chat) do for %%X in ("" "--evict=2" "--threads=12") do (
   >> %R%\%P%_check.txt echo ===== %%D %%~X
@@ -77,7 +83,7 @@ findstr /c:"CHECK SUMMARY" /c:"thr: FAIL" %R%\%P%_check.txt
 
 rem ---------------------------------------------------------------- 2) 본 측정 (phase)
 echo.
-echo === 2/4 스레드 수별 속도 (phase, 삭제 %EVICTS%)   %time%
+echo === 2/5 스레드 수별 속도 (phase, 삭제 %EVICTS%)   %time%
 for %%D in (code chat) do for %%E in (%EVICTS%) do (
   echo   %%D evict=%%E   !time!
   %H% data\tokens_%%D.bin --mode=%MODES% --sched=phase --threads=%THREADS% --b=%B% --n_cached=%N% --steps=%STEPS% --repeat=%REPEAT% --evict=%%E --csv=%R%\%P%_scale.csv >> %R%\%P%_scale.txt 2>&1
@@ -85,7 +91,7 @@ for %%D in (code chat) do for %%E in (%EVICTS%) do (
 
 rem ---------------------------------------------------------------- 3) 부하 시험 (삭제가 많을 때)
 echo.
-echo === 3/4 부하 시험 (phase, 삭제 %STRESS_EVICT%)   %time%
+echo === 3/5 부하 시험 (phase, 삭제 %STRESS_EVICT%)   %time%
 for %%D in (code chat) do (
   echo   %%D evict=%STRESS_EVICT%   !time!
   %H% data\tokens_%%D.bin --mode=%MODES% --sched=phase --threads=%STRESS_THREADS% --b=%B% --n_cached=%N% --steps=%STEPS% --repeat=%REPEAT% --evict=%STRESS_EVICT% --csv=%R%\%P%_stress.csv >> %R%\%P%_stress.txt 2>&1
@@ -93,10 +99,18 @@ for %%D in (code chat) do (
 
 rem ---------------------------------------------------------------- 4) mixed
 echo.
-echo === 4/4 읽기·쓰기 섞기 (mixed)   %time%
+echo === 4/5 읽기·쓰기 섞기 (mixed)   %time%
 for %%D in (code chat) do (
   echo   %%D   !time!
   %H% data\tokens_%%D.bin --mode=%MODES% --sched=mixed --threads=%MIXTH% --b=%B% --n_cached=%N% --steps=%STEPS% --repeat=%REPEAT% --evict=0 --csv=%R%\%P%_mixed.csv >> %R%\%P%_mixed.txt 2>&1
+)
+
+rem ---------------------------------------------------------------- 5) 배치 크기 영향
+echo.
+echo === 5/5 batch size (phase, evict 0, b = %BATCHES%)   %time%
+for %%B in (%BATCHES%) do (
+  echo   b=%%B   !time!
+  %H% data\tokens_code.bin --mode=%MODES% --sched=phase --threads=%BATCH_THREADS% --b=%%B --n_cached=%N% --steps=%STEPS% --repeat=%REPEAT% --evict=0 --csv=%R%\%P%_batch.csv >> %R%\%P%_batch.txt 2>&1
 )
 
 >> %INFO% echo end %date% %time%
