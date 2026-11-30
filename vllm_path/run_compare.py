@@ -187,6 +187,7 @@ def run_batch(recs, cfg, threads, inputs, mode):
         bt.extend_global(k, recs[k][1])
     flat, off = pack([recs[cfg.n_cached + i][0] for i in range(cfg.b)])
     bt.start_requests(flat, off)
+    bt.end_step()   # 미리 채우며 미뤄 둔 정리를 측정 전에 끝냄
     bt.reset_stats()
 
     out = RunResult()

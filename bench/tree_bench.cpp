@@ -166,6 +166,7 @@ struct Sim {
             pos.push_back(plen[i] + 1);
         }
         drafts.resize(c.B);
+        global->end_step();   // 미리 채우며 미뤄 둔 정리를 측정 전에 끝냄
     }
     bool live(int i) const { return pos[i] < (int)seq[i].size() - 1; }
 
